@@ -1,0 +1,67 @@
+python train_gat.py 
+/opt/conda/envs/comp2-faas/lib/python3.10/site-packages/torch_geometric/__init__.py:4: UserWarning: An issue occurred while importing 'pyg-lib'. Disabling its usage. Stacktrace: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.33' not found (required by /opt/conda/envs/comp2-faas/lib/python3.10/site-packages/libpyg.so)
+  import torch_geometric.typing
+/opt/conda/envs/comp2-faas/lib/python3.10/site-packages/torch_geometric/__init__.py:4: UserWarning: An issue occurred while importing 'torch-sparse'. Disabling its usage. Stacktrace: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.33' not found (required by /opt/conda/envs/comp2-faas/lib/python3.10/site-packages/libpyg.so)
+  import torch_geometric.typing
+GPU: NVIDIA L4
+VRAM: 23.6 GB
+
+--- Building Graph from Alibaba Data ---
+--- 1. Loading MSMetrics (Authoritative Node List) ---
+Found 28170 fully monitored microservices with real CPU/Memory metrics.
+
+--- 2. Loading and Filtering CallGraph ---
+Retained 1114442 edges after dropping all unmonitored node endpoints.
+
+--- 3. Building Node ID Mapper ---
+Final graph has 4786 nodes (all with real feature data).
+
+--- 4. Constructing PyG edge_index ---
+edge_index shape: torch.Size([2, 1114442])
+
+--- 5. Building Node Feature Matrix (x) ---
+Node feature matrix 'x' shape: torch.Size([4786, 2])
+CPU utilization range:    [0.0000, 0.9992]
+Memory utilization range: [0.0017, 0.9831]
+
+--- 6. Creating Final PyG Data Object ---
+GRAPH FULLY CONSTRUCTED (zero missing features)!
+Data(x=[4786, 2], edge_index=[2, 1114442])
+
+Graph loaded: 4786 nodes, 1114442 edges, 2 features
+Model parameters: 67,329
+
+============================================================
+Starting Link Prediction Pre-training (200 epochs)
+Masking 15% of edges per epoch
+============================================================
+
+Epoch   1/200 | Loss: 1.3841 | Acc: 0.5007 | LR: 0.001000 | Time: 0.7s
+Epoch  10/200 | Loss: 1.2049 | Acc: 0.7105 | LR: 0.000994 | Time: 3.4s
+Epoch  20/200 | Loss: 1.0091 | Acc: 0.7271 | LR: 0.000976 | Time: 6.5s
+Epoch  30/200 | Loss: 0.9515 | Acc: 0.7594 | LR: 0.000946 | Time: 9.5s
+Epoch  40/200 | Loss: 0.8952 | Acc: 0.7753 | LR: 0.000905 | Time: 12.5s
+Epoch  50/200 | Loss: 0.9090 | Acc: 0.7765 | LR: 0.000854 | Time: 15.6s
+Epoch  60/200 | Loss: 0.8700 | Acc: 0.7809 | LR: 0.000794 | Time: 18.6s
+Epoch  70/200 | Loss: 0.8554 | Acc: 0.7980 | LR: 0.000727 | Time: 21.6s
+Epoch  80/200 | Loss: 0.7696 | Acc: 0.8274 | LR: 0.000655 | Time: 24.6s
+Epoch  90/200 | Loss: 0.7742 | Acc: 0.8267 | LR: 0.000578 | Time: 27.6s
+Epoch 100/200 | Loss: 0.7812 | Acc: 0.8250 | LR: 0.000500 | Time: 30.7s
+Epoch 110/200 | Loss: 0.7296 | Acc: 0.8378 | LR: 0.000422 | Time: 33.7s
+Epoch 120/200 | Loss: 0.8305 | Acc: 0.7840 | LR: 0.000345 | Time: 36.7s
+Epoch 130/200 | Loss: 0.7786 | Acc: 0.8181 | LR: 0.000273 | Time: 39.7s
+Epoch 140/200 | Loss: 0.8119 | Acc: 0.7894 | LR: 0.000206 | Time: 42.7s
+Epoch 150/200 | Loss: 0.7506 | Acc: 0.8320 | LR: 0.000146 | Time: 45.7s
+Epoch 160/200 | Loss: 0.7019 | Acc: 0.8412 | LR: 0.000095 | Time: 48.8s
+Epoch 170/200 | Loss: 0.7480 | Acc: 0.8130 | LR: 0.000054 | Time: 51.8s
+Epoch 180/200 | Loss: 0.6790 | Acc: 0.8495 | LR: 0.000024 | Time: 54.8s
+Epoch 190/200 | Loss: 0.7394 | Acc: 0.8342 | LR: 0.000006 | Time: 57.8s
+Epoch 200/200 | Loss: 0.7523 | Acc: 0.8263 | LR: 0.000000 | Time: 60.8s
+
+============================================================
+PRE-TRAINING COMPLETE!
+Total time: 60.8s (1.0 min)
+Best loss: 0.6759
+Saved: gat_pretrained.pt (for fine-tuning transfer)
+Saved: checkpoints/gat_pretrained_best.pt (full checkpoint)
+============================================================
