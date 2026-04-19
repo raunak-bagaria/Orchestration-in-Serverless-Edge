@@ -1,0 +1,21 @@
+# 1. Create a dedicated Conda environment (Conda is already installed on the Deep Learning VM)
+conda create -n comp2-faas python=3.10 -y
+conda activate comp2-faas
+
+# 2. Install PyTorch + CUDA bundled runtime (Important for NVIDIA L4 on GCP)
+# (PyTorch 2.11+ bundles its own CUDA runtime, ignoring the host OS driver limitations)
+pip install torch torchvision torchaudio
+
+# 3. Install PyTorch Geometric (PyG)
+pip install torch_geometric
+# Note: On Debian 11 (GCP Deep Learning VMs), installing pre-compiled PyG C++ extensions 
+# (pyg-lib, torch-sparse) via .whl files throws a GLIBC_2.33 error because the OS is too old.
+# PyG automatically disables them and falls back to native PyTorch which works perfectly for GATs!
+
+# 4. Install Pandas, NetworkX, and scikit-learn for the data pipeline
+pip install pandas networkx scikit-learn numpy scipy
+
+# 5. (Skipped on GCP VM - Will do locally later)
+# Install the FaaS Simulators for the Fine-Tuning Phase
+# pip install edgerun-ether
+# pip install faassim

@@ -1,0 +1,12 @@
+// get fetchData.sh from https://github.com/alibaba/clusterdata/tree/master/cluster-trace-microservices-v2022
+- For one full day
+bash fetchData.sh start_date=0d0 end_date=1d0
+
+- For only some hours
+bash fetchData.sh start_date=0d2 end_date=0d3
+bash fetchData.sh start_date=0d11 end_date=0d13
+bash fetchData.sh start_date=0d15 end_date=0d16
+bash fetchData.sh start_date=0d20 end_date=0d21
+
+# Unzip the data. Use a loop because there are multiple tar.gz files
+for file in *.tar.gz; do tar -xzf "$file"; done
