@@ -1,0 +1,3 @@
+[submodule "sim/faas-sim"]
+	path = sim/faas-sim
+	url = https://github.com/unhexate/faas-sim
