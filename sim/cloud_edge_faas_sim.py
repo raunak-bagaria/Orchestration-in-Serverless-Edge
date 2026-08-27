@@ -392,11 +392,43 @@ def print_results(sim: Simulation):
     print(f"  Links: {len(topology.get_links())}")
     print(f"  Edges: {topology.number_of_edges()}")
 
-    print("\n[Function invocations]")
+    print("\n[Execution Metrics]")
     metrics = sim.env.metrics
-    if getattr(metrics, 'invocations', None):
-        for fn_name, count in sorted(metrics.invocations.items()):
-            print(f"  {fn_name:<30s}  {count:>6d} invocations")
+    df = metrics.extract_dataframe('invocations')
+    
+    if df is not None and not df.empty:
+        total_reqs = len(df)
+        # Any request that had to wait more than 0.5s is considered a cold start
+        # (Network delay + scheduler overhead is typically < 0.1s; cold starts take seconds)
+        cold_starts = len(df[df['t_wait'] > 0.5])
+        cold_start_rate = (cold_starts / total_reqs) * 100
+        
+        avg_wait = df['t_wait'].mean()
+        avg_exec = df['t_exec'].mean()
+        avg_total = avg_wait + avg_exec
+        
+        print(f"  Total Invocations:         {total_reqs}")
+        print(f"  Cold Start Rate:           {cold_start_rate:.2f}% ({cold_starts} cold starts)")
+        print(f"  Average Wait Time:         {avg_wait:.3f} s (Includes Network Routing & Cold Starts)")
+        print(f"  Average Execution Time:    {avg_exec:.3f} s")
+        print(f"  Average End-to-End Latency:{avg_total:.3f} s")
+        
+        print("\n[Per-Function Latency (Top 10)]")
+        print(f"  {'Function Name':<25} | {'Reqs':>6} | {'Avg Wait':>8} | {'Avg Exec':>8} | {'Avg Total':>9}")
+        print("  " + "-" * 67)
+        
+        per_fn = df.groupby('function_name').agg(
+            invocations=('t_wait', 'count'),
+            avg_wait=('t_wait', 'mean'),
+            avg_exec=('t_exec', 'mean')
+        ).sort_values('invocations', ascending=False).head(10)
+        
+        for fn, row in per_fn.iterrows():
+            total_lat = row['avg_wait'] + row['avg_exec']
+            print(f"  {fn:<25} | {int(row['invocations']):>6d} | {row['avg_wait']:>7.3f}s | {row['avg_exec']:>7.3f}s | {total_lat:>8.3f}s")
+    else:
+        print("  No invocations recorded.")
+        
     print("\n" + "=" * 60 + "\n")
 
 def main():

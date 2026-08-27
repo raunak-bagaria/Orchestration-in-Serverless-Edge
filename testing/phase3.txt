@@ -1,0 +1,75 @@
+PYTHONPATH=sim/faas-sim:sim:rl:gat:. sim/.venv/bin/python orchestrator.py --start-time 0 --max-time 86400 --episodes 134
+2026-08-27 11:25:19,720 [INFO] ======================================================================
+2026-08-27 11:25:19,720 [INFO]  INITIALIZING SERVERLESS EDGE ORCHESTRATOR 
+2026-08-27 11:25:19,720 [INFO] ======================================================================
+2026-08-27 11:25:19,720 [INFO] [Component 2] Loading GAT topological node embeddings (128-dim)…
+2026-08-27 11:25:19,724 [INFO]   Loaded GAT embeddings matrix: (1774, 128)
+2026-08-27 11:25:19,724 [INFO] [Component 1 & 4] Initializing FaasSim Adapter for trace [0.0s - 86400.0s]…
+2026-08-27 11:25:19,724 [INFO] FaasSimAdapter: building ether topology (1774 nodes)…
+2026-08-27 11:25:19,860 [WARNING] Topology has 1773 nodes but EnvConfig.num_nodes=1774 — updating config to match.
+2026-08-27 11:25:19,861 [INFO] FaasSimAdapter: pre-computing network RTT cache…
+2026-08-27 11:25:21,179 [INFO] FaasSimAdapter: loading Huawei trace (time window: [0.0s, 86400.0s])…
+2026-08-27 11:25:21,455 [INFO] FaasSimAdapter: Loaded 300 real function forecasts from transformer_v2/predictions.csv
+2026-08-27 11:25:21,456 [INFO]   FaasSim initialized with 1773 cluster nodes.
+2026-08-27 11:25:21,456 [INFO] [Component 3] Initializing PPO RL Scheduler Agent…
+2026-08-27 11:25:21,954 [INFO]   Loaded trained PPO policy checkpoint: /home/raunak/Desktop/PESU/Capstone/Phase-2/Orchestration-in-Serverless-Edge/rl/checkpoints_rl/best.pt
+2026-08-27 11:25:21,954 [INFO] ======================================================================
+2026-08-27 11:25:21,954 [INFO]  ORCHESTRATOR READY FOR RUNTIME EXECUTION 
+2026-08-27 11:25:21,954 [INFO] ======================================================================
+2026-08-27 11:25:21,954 [INFO] 
+Starting End-to-End Orchestrated Simulation Loop (134 episodes)…
+
+======================================================================
+  END-TO-END ORCHESTRATION PERFORMANCE REPORT
+======================================================================
+  Execution Time:               93.15 s
+  Completed Episodes:           134
+  Mean RL Reward per Step:      -0.1883
+  Request Success Rate:         100.00%
+  Cold Start Rate:              0.00%
+  SLA Violation Rate (>200ms):  69.75%
+  Mean E2E Request Latency:     523.75 ms
+  Mean Cluster CPU Load:        37.77%
+  Mean Cluster RAM Load:        37.80%
+  Prewarm Action Rate:          100.00%
+  Request Failure Rate:         0.00%
+----------------------------------------------------------------------
+  Reward Term Breakdown:
+    success                  : +1.0000
+    latency                  : -0.5238
+    cold_start               : +0.0000
+    utilization              : +0.2645
+    sla                      : -0.3950
+    overload                 : +0.0000
+    queue_growth             : -0.0521
+    excessive_prewarm        : -0.2580
+    idle_warm                : -0.2239
+    failure                  : +0.0000
+    migration                : +0.0000
+----------------------------------------------------------------------
+  Function                  | Phase 3 (PPO+GAT)      | Avg RTT   
+                            | Cold/Total             |           
+  -----------------------------------------------------------------
+  huawei-fn-11              | 0/402 (  0.0%)         |    75.0ms
+  huawei-fn-135             | 0/402 (  0.0%)         |    74.6ms
+  huawei-fn-142             | 0/402 (  0.0%)         |    70.9ms
+  huawei-fn-153             | 0/402 (  0.0%)         |    69.7ms
+  huawei-fn-191             | 0/402 (  0.0%)         |    71.3ms
+  huawei-fn-224             | 0/402 (  0.0%)         |    72.9ms
+  huawei-fn-24              | 0/268 (  0.0%)         |    75.0ms
+  huawei-fn-322             | 0/670 (  0.0%)         |    73.9ms
+  huawei-fn-353             | 0/804 (  0.0%)         |    67.6ms
+  huawei-fn-387             | 0/670 (  0.0%)         |    69.6ms
+  huawei-fn-402             | 0/670 (  0.0%)         |    68.5ms
+  huawei-fn-415             | 0/1072 (  0.0%)        |    68.8ms
+  huawei-fn-416             | 0/402 (  0.0%)         |    67.0ms
+  huawei-fn-42              | 0/402 (  0.0%)         |    70.3ms
+  huawei-fn-430             | 0/402 (  0.0%)         |    69.0ms
+  huawei-fn-449             | 0/670 (  0.0%)         |    64.5ms
+  huawei-fn-49              | 0/268 (  0.0%)         |    71.1ms
+  huawei-fn-515             | 0/268 (  0.0%)         |    68.8ms
+  huawei-fn-525             | 0/402 (  0.0%)         |    68.6ms
+  huawei-fn-85              | 0/402 (  0.0%)         |    70.2ms
+  huawei-fn-tail            | 0/17018 (  0.0%)       |    66.6ms
+======================================================================
+

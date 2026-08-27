@@ -1,0 +1,222 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import torch
+
+@dataclass
+class PPOConfig:
+    """PPO / GAE optimization hyperparameters."""
+
+    gamma: float = 0.99
+    gae_lambda: float = 0.95
+    clip_epsilon: float = 0.2
+    value_clip_epsilon: float = 0.2
+    entropy_coef: float = 0.01
+    value_coef: float = 0.5
+    max_grad_norm: float = 0.5
+
+    learning_rate: float = 3e-4
+    lr_final_ratio: float = 0.1
+
+    # ↓ Reduced for faster debugging
+    num_envs: int = 2              # was 4
+    num_rollout_steps: int = 128   # was 256
+    num_epochs: int = 2            # was 4
+    minibatch_size: int = 64
+    normalize_advantages: bool = True
+
+
+
+@dataclass
+class TrainConfig:
+    total_timesteps: int = 20_000      # was 200000
+
+    checkpoint_dir: str = "checkpoints_rl"
+
+    device: str = "cuda" if torch.cuda.is_available() else "cpu"
+
+    log_every_n_updates: int = 1
+
+    eval_every_n_updates: int = 10
+
+    eval_episodes: int = 2             # was 5
+
+    seed: int = 42
+
+
+
+
+
+
+
+"""
+config.py
+=========
+Central configuration for the RL scheduler component.
+
+Design decision: everything is dataclasses (as in the forecaster
+component) so shapes that MUST agree across modules -- e.g. the node
+feature dimension consumed by `node_scorer.py`, which is
+`node_embedding_dim + forecast_feature_dim + live_metric_dim` -- are
+computed in exactly one place (`EnvConfig.node_feature_dim`) instead of
+being re-derived (and potentially miscounted) in every module.
+"""
+
+
+
+
+@dataclass
+class EnvConfig:
+    """Topology, simulator, and observation-space parameters."""
+
+    # Topology is fixed for the whole run (per spec), so N is a constant,
+    # not something the model has to infer at runtime.
+    num_nodes: int = 1774
+
+    # Must match the width of the vectors stored in node_embeddings.pt,
+    # which is produced offline by the (separate) GAT component.
+    node_embedding_dim: int = 128
+
+    # Forecast vector per pending scheduling decision:
+    # [expected_requests, arrival_rate, cold_start_probability, sigma]
+    forecast_feature_dim: int = 4
+
+    # Live per-node metrics:
+    # [cpu_util, mem_util, queue_length, active_containers,
+    #  warm_containers, running_functions, idle_containers]
+    live_metric_dim: int = 7
+
+    # Number of scheduling decisions per episode.
+    episode_length: int = 200
+
+    # Resource model (normalized units, 1.0 = fully utilized node).
+    cpu_capacity_per_node: float = 1.0
+    memory_capacity_per_node: float = 1.0
+    # Utilization added to a node per scheduled request before decay.
+    cpu_demand_per_request: float = 0.05
+    memory_demand_per_request: float = 0.04
+    # Per-step exponential decay applied to utilization, modeling
+    # requests finishing / containers freeing resources over time.
+    utilization_decay: float = 0.85
+
+    # Latency model constants (milliseconds).
+    base_processing_latency_ms: float = 30.0
+    warm_latency_ms: float = 50.0
+    cold_start_latency_ms: float = 800.0
+    queue_latency_ms_per_item: float = 10.0
+    sla_latency_ms: float = 200.0
+
+    # A request placed on a node whose utilization would exceed this
+    # after placement is dropped (modeling hard resource exhaustion).
+    hard_capacity_threshold: float = 1.0
+
+    # Path to the precomputed static node embeddings (produced offline by
+    # the GAT component). No GAT inference happens in this component --
+    # this file is loaded once and cached for the whole run/deployment.
+    node_embeddings_path: str = "node_embeddings.pt"
+
+    seed: int = 42
+
+    @property
+    def node_feature_dim(self) -> int:
+        return self.node_embedding_dim + self.forecast_feature_dim + self.live_metric_dim
+
+
+@dataclass
+class ModelConfig:
+    """Shared node-scorer / prewarm-head / critic architecture sizes."""
+
+    node_hidden_dim: int = 128  # width of the shared per-node encoding
+    scorer_num_layers: int = 2  # depth of the shared per-node MLP
+    prewarm_hidden_dim: int = 64
+    critic_hidden_dim: int = 128
+    dropout: float = 0.0
+
+    # Filled in from EnvConfig at Config-build time.
+    node_feature_dim: int = 139
+
+
+# @dataclass
+# class PPOConfig:
+#     """PPO / GAE optimization hyperparameters."""
+
+#     gamma: float = 0.99
+#     gae_lambda: float = 0.95
+#     clip_epsilon: float = 0.2
+#     value_clip_epsilon: float = 0.2
+#     entropy_coef: float = 0.01
+#     value_coef: float = 0.5
+#     max_grad_norm: float = 0.5
+
+#     learning_rate: float = 3e-4
+#     # Linear decay to this fraction of the initial LR by the end of
+#     # training -- a simple, robust schedule that needs no extra tuning.
+#     lr_final_ratio: float = 0.1
+
+#     num_envs: int = 4  # parallel (synchronous) rollout environments
+#     num_rollout_steps: int = 256  # steps collected per env before an update
+#     num_epochs: int = 4  # passes over each rollout batch
+#     minibatch_size: int = 64
+#     normalize_advantages: bool = True
+
+
+@dataclass
+class RewardConfig:
+    """
+    Weights for every dense reward term. See reward.py for the exact
+    formula and a per-term rationale; this dataclass exists so every
+    weight can be retuned from one place without touching reward logic.
+    """
+
+    w_success: float = 1.0
+    w_latency: float = 0.5
+    latency_norm_ms: float = 500.0  # divides latency_ms before weighting
+
+    w_cold_start: float = 1.0
+
+    w_utilization: float = 0.5
+    target_util_low: float = 0.4
+    target_util_high: float = 0.8
+
+    w_sla: float = 1.0
+
+    w_overload: float = 1.0
+    overload_threshold: float = 0.9
+
+    w_queue_growth: float = 0.3
+    w_excessive_prewarm: float = 0.3
+    # Threshold on the forecast's own cold_start_probability above which
+    # prewarming is considered justified, purely for reward SHAPING (the
+    # agent still has to learn this -- this value is only used to compute
+    # the penalty signal, never exposed as an action-selection heuristic).
+    prewarm_justified_threshold: float = 0.5
+
+    w_idle_warm: float = 0.2
+    w_failure: float = 2.0
+    w_migration: float = 0.5
+
+
+# @dataclass
+# class TrainConfig:
+#     total_timesteps: int = 200_000
+#     checkpoint_dir: str = "checkpoints_rl"
+#     device: str = "cuda" if torch.cuda.is_available() else "cpu"
+#     log_every_n_updates: int = 1
+#     eval_every_n_updates: int = 10
+#     eval_episodes: int = 5
+#     seed: int = 42
+
+
+@dataclass
+class Config:
+    env: EnvConfig = field(default_factory=EnvConfig)
+    model: ModelConfig = field(default_factory=ModelConfig)
+    ppo: PPOConfig = field(default_factory=PPOConfig)
+    reward: RewardConfig = field(default_factory=RewardConfig)
+    train: TrainConfig = field(default_factory=TrainConfig)
+
+    def __post_init__(self) -> None:
+        # Keep ModelConfig's input width in sync with EnvConfig so a
+        # manual edit to one can't silently desync the network's expected
+        # input shape from what the environment actually produces.
+        self.model.node_feature_dim = self.env.node_feature_dim

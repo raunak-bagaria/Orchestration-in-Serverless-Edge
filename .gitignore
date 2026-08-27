@@ -1,0 +1,18 @@
+# Python bytecode & cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual Environments
+.venv/
+venv/
+ENV/
+env/
+sim/.venv/
+
+# OS / IDE artifacts
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.tmp
