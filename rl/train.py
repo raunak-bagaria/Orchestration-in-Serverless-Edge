@@ -1,15 +1,22 @@
 """
 train.py
 =========
-End-to-end runnable training entrypoint: builds the vectorized
-environment (backed by `LightweightClusterSimulator` unless/until a real
-faas-sim adapter is substituted), the PPO agent, and runs the standard
-collect-rollouts -> update loop until `total_timesteps` is reached,
-checkpointing periodically and logging PPO diagnostics.
+End-to-end runnable training entrypoint.
+
+Usage:
+  # Fast training on synthetic lightweight simulator (original behaviour):
+  python train.py
+
+  # High-fidelity training on real Huawei trace + ether topology:
+  python train.py --use-faassim
+
+The two modes are otherwise identical: same PPO loop, same checkpointing,
+same evaluation. Swap --use-faassim in once the faas-sim adapter is ready.
 """
 
 from __future__ import annotations
 
+import argparse
 import logging
 import os
 
@@ -35,8 +42,42 @@ def build_vec_env(config: Config, embeddings: np.ndarray, base_seed: int) -> Vec
     return VecEnv(envs)
 
 
+def build_faassim_vec_env(config: Config, embeddings: np.ndarray, base_seed: int) -> VecEnv:
+    """High-fidelity vec-env backed by real Huawei trace + ether topology."""
+    from faassim_adapter import FaasSimAdapter
+    simulator = FaasSimAdapter(
+        env_config=config.env,
+        node_embeddings=embeddings,
+        max_time_s=3600.0,
+        seed=base_seed,
+    )
+    # FaasSimAdapter may adjust config.env.num_nodes to match the real topology;
+    # resize embeddings to match if needed.
+    real_n = simulator.num_nodes
+    if real_n != embeddings.shape[0]:
+        adj_emb = embeddings[:real_n]
+        simulator.node_embeddings = adj_emb
+        config.model.node_feature_dim = config.env.node_feature_dim  # recompute
+    env = ServerlessSchedulingEnv(simulator, config.reward)
+    return VecEnv([env])
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Train PPO Serverless Scheduler")
+    parser.add_argument(
+        "--use-faassim", action="store_true",
+        help="Use real faas-sim adapter (Huawei trace + ether RTT) instead of lightweight simulator"
+    )
+    args = parser.parse_args()
+
     config = Config()
+
+    if args.use_faassim:
+        # Bump timesteps for real-env training and use a single env
+        config.train.total_timesteps = 100_000
+        config.ppo.num_envs = 1
+        logger.info("[faassim mode] total_timesteps=100,000 | num_envs=1")
+
     torch.manual_seed(config.train.seed)
     np.random.seed(config.train.seed)
 
@@ -51,8 +92,14 @@ def main() -> None:
             config.env.node_embeddings_path,
         )
 
-    train_vec_env = build_vec_env(config, embeddings, base_seed=config.train.seed)
-    eval_vec_env = build_vec_env(config, embeddings, base_seed=config.train.seed + 10_000)
+    if args.use_faassim:
+        train_vec_env = build_faassim_vec_env(config, embeddings, base_seed=config.train.seed)
+        eval_vec_env  = build_faassim_vec_env(config, embeddings, base_seed=config.train.seed + 10_000)
+        logger.info("Environments: FaasSimAdapter (Huawei trace + ether topology)")
+    else:
+        train_vec_env = build_vec_env(config, embeddings, base_seed=config.train.seed)
+        eval_vec_env  = build_vec_env(config, embeddings, base_seed=config.train.seed + 10_000)
+        logger.info("Environments: LightweightClusterSimulator (synthetic)")
 
     agent = PPOAgent(config)
 

@@ -35,6 +35,7 @@ class EvalReport:
     excessive_prewarm_rate: float
     failure_rate: float
     reward_breakdown: dict = field(default_factory=dict)
+    per_fn_stats: dict = field(default_factory=dict)
 
     def summary(self) -> str:
         return (
@@ -68,6 +69,7 @@ def evaluate_policy(
         [],
     )
     breakdown_accum: dict[str, list[float]] = {}
+    per_fn_accum: dict[str, dict[str, float]] = {}
 
     steps_taken = 0
     while episodes_completed < num_episodes and steps_taken < max_steps:
@@ -96,6 +98,12 @@ def evaluate_policy(
             )
             failures.append(float(step_info.failure))
 
+            if step_info.fn_name:
+                fn_entry = per_fn_accum.setdefault(step_info.fn_name, {"total": 0.0, "cold": 0.0, "rtt_sum": 0.0})
+                fn_entry["total"] += 1.0
+                fn_entry["cold"] += float(step_info.cold_start)
+                fn_entry["rtt_sum"] += float(step_info.rtt_ms)
+
             for term_name, term_value in info["reward_breakdown"].items():
                 breakdown_accum.setdefault(term_name, []).append(term_value)
 
@@ -117,33 +125,71 @@ def evaluate_policy(
         excessive_prewarm_rate=float(np.mean(excessive_prewarms)) if excessive_prewarms else 0.0,
         failure_rate=float(np.mean(failures)) if failures else 0.0,
         reward_breakdown={k: float(np.mean(v)) for k, v in breakdown_accum.items()},
+        per_fn_stats=per_fn_accum,
     )
 
 
 if __name__ == "__main__":
-    # Standalone smoke test: trains implicitly assumed already done, but
-    # this also works against a freshly-initialized (untrained) agent so
-    # the evaluation harness itself is exercisable without a checkpoint.
+    import argparse
     import logging
 
-    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+
+    parser = argparse.ArgumentParser(description="Evaluate PPO Serverless Scheduler Policy")
+    parser.add_argument(
+        "--use-faassim", action="store_true",
+        help="Evaluate on real faas-sim adapter (Huawei trace + ether RTT)"
+    )
+    parser.add_argument(
+        "--checkpoint", type=str, default="checkpoints_rl/best.pt",
+        help="Path to checkpoint file to evaluate (default: checkpoints_rl/best.pt)"
+    )
+    parser.add_argument(
+        "--episodes", type=int, default=5,
+        help="Number of evaluation episodes (default: 5)"
+    )
+    args = parser.parse_args()
 
     config = Config()
     from state_encoder import load_node_embeddings
-    from train import build_vec_env
+    from train import build_vec_env, build_faassim_vec_env
 
     embeddings = load_node_embeddings(
         config.env.node_embeddings_path, config.env.num_nodes, config.env.node_embedding_dim
     )
-    eval_vec_env = build_vec_env(config, embeddings, base_seed=999)
-    agent = PPOAgent(config)
-    checkpoint_path = os.path.join(config.train.checkpoint_dir, "best.pt")
 
-    if os.path.exists(checkpoint_path):
-        agent.load(checkpoint_path)
-        print(f"Loaded checkpoint: {checkpoint_path}")
+    if args.use_faassim:
+        eval_vec_env = build_faassim_vec_env(config, embeddings, base_seed=999)
+        logging.info("Evaluating on FaasSimAdapter (Huawei trace + ether topology)")
     else:
-        print("No checkpoint found. Evaluating untrained policy.")
-    report = evaluate_policy(agent, eval_vec_env, num_episodes=config.train.eval_episodes, config=config)
-    print(report.summary())
-    print("reward breakdown:", report.reward_breakdown)
+        eval_vec_env = build_vec_env(config, embeddings, base_seed=999)
+        logging.info("Evaluating on LightweightClusterSimulator (synthetic)")
+
+    agent = PPOAgent(config)
+    if os.path.exists(args.checkpoint):
+        agent.load(args.checkpoint)
+        logging.info(f"Loaded checkpoint: {args.checkpoint}")
+    else:
+        logging.warning(f"Checkpoint not found at {args.checkpoint}. Evaluating untrained policy.")
+
+    report = evaluate_policy(agent, eval_vec_env, num_episodes=args.episodes, config=config)
+    print("\n" + "="*70)
+    print("  POLICY EVALUATION REPORT")
+    print("="*70)
+    print(f"  Completed Episodes:           {report.num_episodes}")
+    print(f"  Mean Reward per Step:         {report.mean_reward:.4f}")
+    print(f"  Success Rate (Served):        {report.success_rate * 100:.2f}%")
+    print(f"  Cold Start Rate:              {report.cold_start_rate * 100:.2f}%")
+    print(f"  SLA Violation Rate (>200ms):  {report.sla_violation_rate * 100:.2f}%")
+    print(f"  Mean E2E Latency:             {report.mean_latency_ms:.2f} ms")
+    print(f"  Mean CPU Utilization:         {report.mean_cpu_utilization * 100:.2f}%")
+    print(f"  Mean RAM Utilization:         {report.mean_mem_utilization * 100:.2f}%")
+    print(f"  Prewarm Action Rate:          {report.prewarm_rate * 100:.2f}%")
+    print(f"  Excessive Prewarm Rate:       {report.excessive_prewarm_rate * 100:.2f}%")
+    print(f"  Request Failure Rate:         {report.failure_rate * 100:.2f}%")
+    print("-" * 70)
+    print("  Detailed Reward Breakdown:")
+    for k, v in report.reward_breakdown.items():
+        print(f"    {k:<25}: {v:+.4f}")
+    print("="*70)
+

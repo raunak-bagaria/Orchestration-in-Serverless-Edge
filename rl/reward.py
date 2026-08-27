@@ -43,6 +43,8 @@ class StepInfo:
     idle_warm_containers: int  # warm containers on the target node not used this step
     failure: bool  # request was dropped (hard resource exhaustion / invalid)
     migration: bool  # this action required migrating already-placed work
+    fn_name: str = ""  # function name e.g. 'huawei-fn-11'
+    rtt_ms: float = 0.0  # network RTT in ms
 
 
 class RewardCalculator:
