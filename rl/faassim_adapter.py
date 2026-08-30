@@ -66,6 +66,7 @@ def _build_topology():
     cloud_names: List[str] = []
     edge_names:  List[str] = []
     iot_names:   List[str] = []
+    pop_names: List[str] = []
 
     # Cloud — from CSV
     if os.path.exists(NODE_CSV):
@@ -92,6 +93,7 @@ def _build_topology():
     pop_latencies = [10.0, 15.0, 25.0, 35.0, 50.0]
     pop_backhauls = []
     for pop_idx in range(5):
+        pop_names.append(f"internet_edge_pop_{pop_idx}")
         pop_nodes = []
         for j in range(10):
             i = pop_idx * 10 + j
@@ -100,7 +102,7 @@ def _build_topology():
                             memory=rng.choice([16, 32, 64])*(1<<30))
             pop_nodes.append(Node(name, capacity=cap))
             edge_names.append(name)
-        bh = f"internet_edge_pop_{pop_idx}"
+        bh = pop_names[-1]
         LANCell(pop_nodes, backhaul=bh).materialize(t)
         pop_backhauls.append(bh)
         t.add_connection(Connection(bh, "internet_cloud", latency=pop_latencies[pop_idx]))
@@ -116,9 +118,124 @@ def _build_topology():
         iot_names.append(name)
 
     t.init_docker_registry()
-    # Row order in node_embeddings.pt: cloud first, then edge, then IoT
     ordered_names = cloud_names + edge_names + iot_names
     return t, ordered_names
+
+# Runtime-only topology drift: periodically degrades a POP, marks edge nodes offline/recovering,
+# and reassigns nearby gateways to adjacent POPs, simulating realistic edge churn in latency and reachability
+# without changing the static node-embedding inputs that the GAT and policy consume.
+
+
+class TopologyDriftManager:
+    """Minutes-scale topology drift: offline/recovering/healthy states + local gateway handoff."""
+
+    def __init__(
+        self,
+        pop_names: List[str],
+        edge_nodes: List[str],
+        iot_gateways: List[str],
+        seed: int = 42,
+        # Small churn: frequent local outages or link degradation, roughly every 1-5 minutes.
+        small_churn_window: tuple[float, float] = (60.0, 300.0),
+        # Moderate drift: POP degradation or temporary cluster instability, roughly every 10-30 minutes.
+        moderate_drift_window: tuple[float, float] = (600.0, 1800.0),
+        # Large drift: whole-region disconnects or re-routing changes, roughly every 30-120 minutes.
+        large_drift_window: tuple[float, float] = (1800.0, 7200.0),
+        # During recovery, a node is visible but degraded and slower to return to full health.
+        recovering_multiplier: float = 2.5,
+        # While offline, a node effectively becomes unusable and is treated as a hard path disruption.
+        offline_multiplier: float = 10.0,
+        # Number of edge nodes to take offline/recover together within the same POP-level event.
+        node_failure_count: int = 2,
+        # Number of nearby gateways to reassigned to adjacent POPs during one handoff event.
+        gateway_handoff_count: int = 2,
+    ):
+        self.rng = random.Random(seed)
+        self.pop_names = list(pop_names)
+        self.edge_nodes = list(edge_nodes)
+        self.iot_gateways = list(iot_gateways)
+        self.small_churn_window = small_churn_window
+        self.moderate_drift_window = moderate_drift_window
+        self.large_drift_window = large_drift_window
+        self.recovering_multiplier = recovering_multiplier
+        self.offline_multiplier = offline_multiplier
+        self.node_failure_count = node_failure_count
+        self.gateway_handoff_count = gateway_handoff_count
+        self.edge_pop = {n: self.pop_names[i % len(self.pop_names)] for i, n in enumerate(self.edge_nodes)}
+        self.iot_pop = {g: self.pop_names[self.rng.randrange(len(self.pop_names))] for g in self.iot_gateways}
+        self.node_state = {n: "healthy" for n in self.edge_nodes}
+        self.link_delay = {p: 1.0 for p in self.pop_names}
+        self.schedule: List[dict] = []
+        self.next_drift_time = 0.0
+        self.topology_version = 0
+
+    def reset(self, sim_time_s: float = 0.0):
+        self.node_state = {n: "healthy" for n in self.edge_nodes}
+        self.link_delay = {p: 1.0 for p in self.pop_names}
+        self.iot_pop = {g: self.pop_names[self.rng.randrange(len(self.pop_names))] for g in self.iot_gateways}
+        self.schedule = []
+        self.topology_version = 0
+        self.next_drift_time = sim_time_s + self._sample_interval()
+
+    def _sample_interval(self) -> float:
+        bucket = self.rng.random()
+        if bucket < 0.6:
+            lo, hi = self.small_churn_window
+        elif bucket < 0.9:
+            lo, hi = self.moderate_drift_window
+        else:
+            lo, hi = self.large_drift_window
+        return self.rng.uniform(lo, hi)
+
+    def _adjacent_pop(self, pop_name: str) -> str:
+        idx = self.pop_names.index(pop_name)
+        return self.pop_names[(idx + 1) % len(self.pop_names)]
+
+    def is_online(self, node_name: str) -> bool:
+        return node_name not in self.node_state or self.node_state.get(node_name, "healthy") != "offline"
+
+    def latency_multiplier(self, node_name: str) -> float:
+        state = self.node_state.get(node_name, "healthy")
+        if state == "recovering":
+            return self.recovering_multiplier
+        if state == "offline":
+            return self.offline_multiplier
+        return self.link_delay.get(self.edge_pop.get(node_name, self.pop_names[0]), 1.0)
+
+    def update(self, sim_time_s: float):
+        if sim_time_s < self.next_drift_time:
+            return None
+
+        pop = self.rng.choice(self.pop_names)
+        candidates = [n for n, p in self.edge_pop.items() if p == pop]
+        if candidates:
+            changed = self.rng.sample(candidates, min(self.node_failure_count, len(candidates)))
+            for node in changed:
+                state = self.node_state.get(node, "healthy")
+                if state == "healthy":
+                    self.node_state[node] = "offline"
+                elif state == "offline":
+                    self.node_state[node] = "recovering"
+                else:
+                    self.node_state[node] = "healthy"
+            self.link_delay[pop] = self.rng.uniform(1.5, 5.0)
+
+        gw_candidates = [g for g, p in self.iot_pop.items() if p == pop]
+        for gw in self.rng.sample(gw_candidates, min(self.gateway_handoff_count, len(gw_candidates))) if gw_candidates else []:
+            self.iot_pop[gw] = self._adjacent_pop(pop)
+
+        event = {
+            "time_s": float(sim_time_s),
+            "pop": pop,
+            "nodes": sorted(candidates if 'candidates' in locals() else []),
+            "gateways": sorted(gw_candidates if 'gw_candidates' in locals() else []),
+            "changes": {n: self.node_state.get(n, "healthy") for n in (candidates if 'candidates' in locals() else [])},
+            "version": self.topology_version,
+        }
+        self.schedule.append(event)
+        self.topology_version += 1
+        self.next_drift_time = sim_time_s + self._sample_interval()
+        return event
 
 
 # =============================================================================
@@ -272,6 +389,11 @@ class FaasSimAdapter(ClusterSimulatorInterface):
             )
             env_config.num_nodes = self.num_nodes
 
+        self._pop_names = [f"internet_edge_pop_{i}" for i in range(5)]
+        self._edge_names = [f"edge-{i}" for i in range(50)]
+        self._iot_names = [f"iot-gw-{i}" for i in range(NUM_IOT)]
+        self._topology_drift = TopologyDriftManager(self._pop_names, self._edge_names, self._iot_names, seed=seed + 7)
+
         # name → row index (for fast lookup of chosen node in step())
         self._name_to_idx = {n: i for i, n in enumerate(self._node_names)}
 
@@ -346,9 +468,11 @@ class FaasSimAdapter(ClusterSimulatorInterface):
 
     def _get_rtt(self, node_name: str) -> float:
         src = f"iot-gw-{self.rng.randint(0, NUM_IOT - 1)}"
-        # Use nearest cached IoT source
         sample_src = f"iot-gw-{(int(src.split('-')[-1]) // (NUM_IOT // 5)) * (NUM_IOT // 5)}"
-        return self._rtt_cache.get((sample_src, node_name), 0.035)
+        base = self._rtt_cache.get((sample_src, node_name), 0.035)
+        if not self._topology_drift.is_online(node_name):
+            return base * 10.0
+        return base * self._topology_drift.latency_multiplier(node_name)
 
     # ------------------------------------------------------------------
     # Forecast helpers
@@ -390,15 +514,21 @@ class FaasSimAdapter(ClusterSimulatorInterface):
 
         self._trace_idx       = 0
         self._step_count      = 0
-        self._sim_time        = 0.0
+        self._sim_time        = float(self.start_time_s)
         self._last_invocation = {}
         self._node_state.reset()
+        self._topology_drift.reset(self.start_time_s)
         self._current_forecast = self._make_forecast(0)
 
         return self._make_observation()
 
     def step(self, node_id: int, prewarm: int) -> Tuple[Observation, StepInfo, bool]:
+        row = self._trace.iloc[self._trace_idx]
+        self._sim_time = float(row["time"])
+        self._topology_drift.update(self._sim_time)
+
         mask = self._node_state.action_mask()
+        mask = mask & np.array([self._topology_drift.is_online(n) for n in self._node_names], dtype=bool)
         forecast = self._current_forecast
 
         if not mask[node_id]:
@@ -420,7 +550,6 @@ class FaasSimAdapter(ClusterSimulatorInterface):
                 migration=False,
             )
         else:
-            row        = self._trace.iloc[self._trace_idx]
             fn_name    = str(row["fn_name"])
             cold_cost  = float(row["cold_cost_s"])
             exec_time  = float(row["exec_time_s"])
@@ -491,9 +620,11 @@ class FaasSimAdapter(ClusterSimulatorInterface):
 
     # ------------------------------------------------------------------
     def _make_observation(self) -> Observation:
+        mask = self._node_state.action_mask()
+        mask = mask & np.array([self._topology_drift.is_online(n) for n in self._node_names], dtype=bool)
         return Observation(
             forecast=self._current_forecast,
             node_metrics=self._node_state.node_metrics_array(),
             node_embeddings=self.node_embeddings,
-            action_mask=self._node_state.action_mask(),
+            action_mask=mask,
         )
