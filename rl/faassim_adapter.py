@@ -24,7 +24,7 @@ import os
 import sys
 import random
 import logging
-from typing import List, Tuple
+from typing import Any, List, Tuple
 
 import numpy as np
 import pandas as pd
@@ -168,9 +168,15 @@ class NodeStateModel:
         self.cpu_util[:]        = self.rng.uniform(0.05, 0.25, self.num_nodes)
         self.mem_util[:]        = self.rng.uniform(0.05, 0.25, self.num_nodes)
         self.queue_length[:]    = 0.0
-        self.warm_containers[:] = self.rng.integers(0, 3, self.num_nodes)
+        self.warm_containers[:] = 0
         self.active_containers[:] = 0
         self.running_functions[:] = 0
+
+    def sync_container_state(self, warm_containers: dict[tuple[int, str], float]) -> None:
+        """Mirror node/function container state into aggregate RL metrics."""
+        self.warm_containers[:] = 0
+        for node_id, _fn_name in warm_containers:
+            self.warm_containers[node_id] += 1
 
     def set_capacities(self, node_names: List[str], csv_path: str):
         """Populate real CPU capacities from CSV for accurate masking."""
@@ -182,8 +188,19 @@ class NodeStateModel:
             if name in name_to_cpu:
                 self.cpu_capacity_millis[i] = name_to_cpu[name]
 
-    def node_metrics_array(self) -> np.ndarray:
+    def node_metrics_array(self, fn_name: str = "", warm_containers_dict: dict | None = None) -> np.ndarray:
         idle = np.maximum(self.warm_containers - self.running_functions, 0)
+        # Build per-node indicator: 1.0 if the *current function* has a warm
+        # container on that node, 0.0 otherwise.  This is the key signal the
+        # orchestrator was missing: an aggregate warm_containers count doesn't
+        # tell you whether THIS specific function is warm on a given node.
+        if fn_name and warm_containers_dict is not None:
+            warm_for_fn = np.array(
+                [(i, fn_name) in warm_containers_dict for i in range(self.num_nodes)],
+                dtype=np.float32,
+            )
+        else:
+            warm_for_fn = np.zeros(self.num_nodes, dtype=np.float32)
         return np.stack([
             self.cpu_util,
             self.mem_util,
@@ -192,6 +209,7 @@ class NodeStateModel:
             self.warm_containers.astype(np.float32),
             self.running_functions.astype(np.float32),
             idle.astype(np.float32),
+            warm_for_fn,
         ], axis=1).astype(np.float32)
 
     def action_mask(self, hard_threshold: float = 0.95) -> np.ndarray:
@@ -254,6 +272,7 @@ class FaasSimAdapter(ClusterSimulatorInterface):
         max_time_s: float = 3600.0,
         start_time_s: float = 0.0,
         seed: int = 42,
+        forecast_provider: Any | None = None,
     ):
         self.config          = env_config
         self.node_embeddings = node_embeddings
@@ -261,8 +280,10 @@ class FaasSimAdapter(ClusterSimulatorInterface):
         self.start_time_s    = start_time_s
         self.rng             = random.Random(seed)
         self.np_rng          = np.random.default_rng(seed)
+        self.forecast_provider = forecast_provider
+        self._last_forecast_refresh_time = float("-inf")
 
-        logger.info("FaasSimAdapter: building ether topology (1774 nodes)…")
+        logger.info("FaasSimAdapter: building ether topology (1773 compute nodes)…")
         self._topology, self._node_names = _build_topology()
         self.num_nodes = len(self._node_names)
         if self.num_nodes != env_config.num_nodes:
@@ -286,9 +307,8 @@ class FaasSimAdapter(ClusterSimulatorInterface):
         self._step_count   = 0
         self._trace_idx    = 0
 
-        # Container warm/cold tracking per function (sim-time in seconds)
-        self._last_invocation: dict = {}
-        self._warm_set: set = set()      # pre-warmed function names
+        # Container state is scoped to the selected node and function.
+        self._warm_containers: dict[tuple[int, str], float] = {}
         self._sim_time: float = 0.0
 
         # Per-node dynamic state
@@ -391,7 +411,8 @@ class FaasSimAdapter(ClusterSimulatorInterface):
         self._trace_idx       = 0
         self._step_count      = 0
         self._sim_time        = 0.0
-        self._last_invocation = {}
+        self._warm_containers = {}
+        self._last_forecast_refresh_time = float("-inf")
         self._node_state.reset()
         self._current_forecast = self._make_forecast(0)
 
@@ -428,37 +449,34 @@ class FaasSimAdapter(ClusterSimulatorInterface):
 
             # Advance sim clock
             self._sim_time = float(row["time"])
+            self._refresh_forecast_provider()
+            forecast = self._forecast_for_request(fn_name)
 
             # 1. Network RTT
             rtt_s = self._get_rtt(node_name)
 
-            # 2. Cold/warm decision
-            # If function hasn't been invoked recently AND hasn't been pre-warmed, it's cold.
-            last = self._last_invocation.get(fn_name, -9999.0)
-            was_idle = (self._sim_time - last) > IDLE_TIMEOUT_S
-            
-            # Expire warm set entries that exceeded idle timeout
-            if was_idle and fn_name in self._warm_set:
-                self._warm_set.remove(fn_name)
-
-            # Pre-warm action (prewarm == 1) pre-warms the container prior to serving, avoiding cold start!
+            # 2. Cold/warm decision. Expiration is based on simulated time,
+            # not wall-clock time, and is isolated by node and function.
+            self._expire_warm_containers(self._sim_time)
+            container_key = (node_id, fn_name)
             if prewarm == 1:
-                self._warm_set.add(fn_name)
+                self._warm_containers[container_key] = self._sim_time
 
-            is_cold = was_idle and (fn_name not in self._warm_set)
+            is_cold = container_key not in self._warm_containers
 
             # 3. Total latency (mirrors ColdStartAwareSimulator.invoke)
             latency_s  = rtt_s + (cold_cost if is_cold else 0.0) + exec_time
             latency_ms = latency_s * 1000.0
             sla_ok     = latency_ms <= self.config.sla_latency_ms
 
-            # 4. Update warm/cold tracking
-            self._last_invocation[fn_name] = self._sim_time
+            # 4. Keep the selected function container warm after service.
+            self._warm_containers[container_key] = self._sim_time
 
             # 5. Update node state
             cpu_after, mem_after, q_delta = self._node_state.apply_action(
                 node_id, prewarm, cold_start=is_cold
             )
+            self._node_state.sync_container_state(self._warm_containers)
             idle_warm = int(max(
                 self._node_state.warm_containers[node_id]
                 - self._node_state.running_functions[node_id], 0))
@@ -486,14 +504,65 @@ class FaasSimAdapter(ClusterSimulatorInterface):
         done = (self._step_count >= self.config.episode_length
                 or self._trace_idx >= len(self._trace) - 1)
 
-        self._current_forecast = self._make_forecast(self._trace_idx)
+        if self.forecast_provider is None:
+            self._current_forecast = self._make_forecast(self._trace_idx)
         return self._make_observation(), info, done
+
+    def _refresh_forecast_provider(self) -> None:
+        """Refresh an injected provider once per configured simulation interval."""
+        if self.forecast_provider is None:
+            return
+        interval = max(float(self.config.transformer_refresh_interval_s), 1.0)
+        if self._sim_time - self._last_forecast_refresh_time < interval:
+            return
+        refresh = getattr(self.forecast_provider, "refresh", None)
+        if refresh is None:
+            raise TypeError("forecast_provider must expose refresh(sim_time, trace, trace_idx)")
+        refresh(self._sim_time, self._trace, self._trace_idx)
+        self._last_forecast_refresh_time = self._sim_time
+
+    def _forecast_for_request(self, fn_name: str) -> np.ndarray:
+        """Read the latest provider forecast for one function."""
+        if self.forecast_provider is None:
+            return self._current_forecast
+        forecast = self.forecast_provider.forecast(fn_name, self._sim_time)
+        values = np.asarray(forecast, dtype=np.float32)
+        if values.shape != (self.config.forecast_feature_dim,):
+            raise ValueError(
+                f"forecast provider returned shape {values.shape}, expected "
+                f"({self.config.forecast_feature_dim},)"
+            )
+        self._current_forecast = values
+        return values
+
+    def _expire_warm_containers(self, sim_time: float) -> None:
+        """Remove node/function containers idle longer than the timeout."""
+        expired = [
+            key for key, last_used in self._warm_containers.items()
+            if sim_time - last_used > IDLE_TIMEOUT_S
+        ]
+        for key in expired:
+            del self._warm_containers[key]
+
+    def warm_container_state(self) -> dict[tuple[int, str], float]:
+        """Return a copy of active node/function warm-container state."""
+        return dict(self._warm_containers)
 
     # ------------------------------------------------------------------
     def _make_observation(self) -> Observation:
+        # Identify the function for the NEXT request (what the agent is about
+        # to schedule) so the warm_for_current_fn column reflects the right fn.
+        if self._trace_idx < len(self._trace):
+            next_fn_name = str(self._trace.iloc[self._trace_idx]["fn_name"])
+        else:
+            next_fn_name = ""
         return Observation(
             forecast=self._current_forecast,
-            node_metrics=self._node_state.node_metrics_array(),
+            node_metrics=self._node_state.node_metrics_array(
+                fn_name=next_fn_name,
+                warm_containers_dict=self._warm_containers,
+            ),
             node_embeddings=self.node_embeddings,
             action_mask=self._node_state.action_mask(),
         )
+

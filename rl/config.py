@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 import torch
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
 
 @dataclass
 class PPOConfig:
@@ -71,7 +74,8 @@ class EnvConfig:
 
     # Topology is fixed for the whole run (per spec), so N is a constant,
     # not something the model has to infer at runtime.
-    num_nodes: int = 1774
+    # 1,523 cloud nodes from the checked-in OpenB list + 50 edge + 200 IoT.
+    num_nodes: int = 1773
 
     # Must match the width of the vectors stored in node_embeddings.pt,
     # which is produced offline by the (separate) GAT component.
@@ -83,8 +87,13 @@ class EnvConfig:
 
     # Live per-node metrics:
     # [cpu_util, mem_util, queue_length, active_containers,
-    #  warm_containers, running_functions, idle_containers]
-    live_metric_dim: int = 7
+    #  warm_containers, running_functions, idle_containers,
+    #  warm_for_current_fn]
+    # warm_for_current_fn (col 7): 1.0 if the function being scheduled has
+    # a warm container on this specific node, 0.0 otherwise.  This is the
+    # per-function warm/cold signal — without it the orchestrator only knows
+    # a node has *some* warm containers, not whether *this* function is warm.
+    live_metric_dim: int = 8
 
     # Number of scheduling decisions per episode.
     episode_length: int = 200
@@ -113,7 +122,20 @@ class EnvConfig:
     # Path to the precomputed static node embeddings (produced offline by
     # the GAT component). No GAT inference happens in this component --
     # this file is loaded once and cached for the whole run/deployment.
-    node_embeddings_path: str = "node_embeddings.pt"
+    node_embeddings_path: str = str(ROOT_DIR / "rl" / "node_embeddings.pt")
+    node_embeddings_manifest_path: str = str(ROOT_DIR / "rl" / "node_manifest.json")
+
+    # Transformer refresh rate in simulated seconds.
+    transformer_refresh_interval_s: float = 60.0
+
+    # Optional live serving artifacts. The static CSV remains available only
+    # as an explicit compatibility fallback during migration.
+    transformer_checkpoint_path: str = str(ROOT_DIR / "transformer_v2" / "best_model.pt")
+    transformer_metadata_path: str = str(ROOT_DIR / "transformer_v2" / "serving_metadata.json")
+    transformer_source_root: str = str(
+        ROOT_DIR.parent / "Transformer" / "Capstone_OrchestrationInServerlessEdge" / "Huawei-FaaS-ML"
+    )
+    use_live_transformer: bool = True
 
     seed: int = 42
 
@@ -134,6 +156,7 @@ class ModelConfig:
 
     # Filled in from EnvConfig at Config-build time.
     node_feature_dim: int = 139
+    node_feature_dim: int = 140
 
 
 # @dataclass

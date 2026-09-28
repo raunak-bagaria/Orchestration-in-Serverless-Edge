@@ -34,6 +34,16 @@ class Observation:
     """
     One scheduling decision's worth of state, exactly matching the spec's
     `Forecast + Current node metrics + Static node embedding`.
+
+    `node_metrics` has shape (num_nodes, live_metric_dim) where the columns are:
+      [cpu_util, mem_util, queue_length, active_containers, warm_containers,
+       running_functions, idle_containers, warm_for_current_fn]
+
+    The last column (`warm_for_current_fn`) is 1.0 if the *specific function
+    being scheduled* has a warm container on that node, 0.0 otherwise.  This
+    is the per-function warm/cold signal: without it the orchestrator only
+    knows a node has *some* warm containers but not whether *this* function
+    is among them.
     """
 
     forecast: np.ndarray  # (forecast_feature_dim,) -- for the pending request
@@ -90,6 +100,13 @@ class LightweightClusterSimulator(ClusterSimulatorInterface):
         # offline node or insufficient memory).
         self.online_mask = np.ones(self.num_nodes, dtype=bool)
 
+        # Per-function warm container set: keys are (node_id, fn_name).
+        # This is the ground truth the orchestrator needs — the aggregate
+        # warm_containers count per node is insufficient because it does NOT
+        # tell you whether THIS specific function is warm on a given node.
+        self._fn_warm_set: set[tuple[int, str]] = set()
+        self._current_fn: str = "fn-0"  # updated each step alongside forecast
+
         self.step_count = 0
         self._current_forecast: np.ndarray | None = None
 
@@ -116,6 +133,12 @@ class LightweightClusterSimulator(ClusterSimulatorInterface):
 
     def _node_metrics(self) -> np.ndarray:
         idle_containers = np.maximum(self.warm_containers - self.running_functions, 0)
+        # Build per-node indicator: 1.0 if the current function has a warm
+        # container on that node, 0.0 otherwise.
+        warm_for_fn = np.array(
+            [(i, self._current_fn) in self._fn_warm_set for i in range(self.num_nodes)],
+            dtype=np.float32,
+        )
         return np.stack(
             [
                 self.cpu_util,
@@ -125,6 +148,7 @@ class LightweightClusterSimulator(ClusterSimulatorInterface):
                 self.warm_containers.astype(np.float32),
                 self.running_functions.astype(np.float32),
                 idle_containers.astype(np.float32),
+                warm_for_fn,
             ],
             axis=1,
         ).astype(np.float32)
@@ -164,6 +188,10 @@ class LightweightClusterSimulator(ClusterSimulatorInterface):
         offline_prob = 0.05
         self.online_mask = self.rng.random(self.num_nodes) > offline_prob
 
+        # Clear per-function warm state so it doesn't bleed across episodes.
+        self._fn_warm_set = set()
+        self._current_fn = "fn-0"
+
         self.step_count = 0
         self._current_forecast = self._sample_forecast()
         return self._make_observation()
@@ -171,6 +199,7 @@ class LightweightClusterSimulator(ClusterSimulatorInterface):
     def step(self, node_id: int, prewarm: int) -> Tuple[Observation, StepInfo, bool]:
         mask = self._action_mask()
         forecast = self._current_forecast
+        fn_name = self._current_fn
 
         if not mask[node_id]:
             # The policy should never sample a masked-out action (the
@@ -197,14 +226,25 @@ class LightweightClusterSimulator(ClusterSimulatorInterface):
             )
         else:
             had_warm_container = self.warm_containers[node_id] > 0
+            # Cold/warm check is now per-function: a warm container on this
+            # node for a *different* function does not satisfy this request.
+            container_key = (node_id, fn_name)
+            had_warm_container = container_key in self._fn_warm_set
             cold_start = not had_warm_container
 
             if had_warm_container:
                 self.warm_containers[node_id] -= 1
+                # Consume the warm container for this function.
+                self._fn_warm_set.discard(container_key)
+                self.warm_containers[node_id] = max(0, self.warm_containers[node_id] - 1)
             else:
                 self.active_containers[node_id] += 1
 
             self.running_functions[node_id] += 1
+
+            # After execution the function container stays warm on this node.
+            self._fn_warm_set.add(container_key)
+            self.warm_containers[node_id] += 1
 
             # Prewarm action provisions one warm container ahead of
             # future requests -- it costs a little memory (a resident but
@@ -213,6 +253,11 @@ class LightweightClusterSimulator(ClusterSimulatorInterface):
             # `w_excessive_prewarm` in reward.py discourage doing
             # needlessly.
             if prewarm == 1:
+                # We don't know the next function name in the lightweight
+                # simulator, so we mark it warm generically under a
+                # "prewarm-slot" key so the count stays consistent.
+                prewarm_key = (node_id, f"__prewarm_{fn_name}")
+                self._fn_warm_set.add(prewarm_key)
                 self.warm_containers[node_id] += 1
 
             prev_queue = self.queue_length[node_id]
@@ -277,6 +322,10 @@ class LightweightClusterSimulator(ClusterSimulatorInterface):
 
         self.step_count += 1
         done = self.step_count >= self.config.episode_length
+
+        # Advance to the next synthetic function name and sample a new forecast.
+        # _current_fn drives the warm_for_current_fn column in the NEXT observation.
+        self._current_fn = f"fn-{self.step_count}"
         self._current_forecast = self._sample_forecast()
 
         return self._make_observation(), info, done
