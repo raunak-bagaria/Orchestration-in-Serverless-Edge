@@ -66,7 +66,8 @@ class ServerlessOrchestrator:
         self.embeddings = load_node_embeddings(
             self.config.env.node_embeddings_path,
             self.config.env.num_nodes,
-            self.config.env.node_embedding_dim
+            self.config.env.node_embedding_dim,
+            self.config.env.node_embeddings_manifest_path,
         )
         logger.info(f"  Loaded GAT embeddings matrix: {self.embeddings.shape}")
 
@@ -77,15 +78,17 @@ class ServerlessOrchestrator:
             node_embeddings=self.embeddings,
             start_time_s=start_time_s,
             max_time_s=max_time_s,
-            seed=42
+            seed=42,
         )
         logger.info(f"  FaasSim initialized with {self.simulator.num_nodes} cluster nodes.")
 
-        # Adjust embedding tensor size if adapter adjusted node count
+        # Require exact alignment; positional truncation would associate an
+        # embedding with the wrong physical node.
         if self.simulator.num_nodes != self.embeddings.shape[0]:
-            self.embeddings = self.embeddings[:self.simulator.num_nodes]
-            self.simulator.node_embeddings = self.embeddings
-            self.config.model.node_feature_dim = self.config.env.node_feature_dim
+            raise ValueError(
+                f"Topology has {self.simulator.num_nodes} nodes but embeddings have "
+                f"{self.embeddings.shape[0]} rows"
+            )
 
         # 3. Load PPO RL Scheduler Agent
         logger.info("[Component 3] Initializing PPO RL Scheduler Agent…")
