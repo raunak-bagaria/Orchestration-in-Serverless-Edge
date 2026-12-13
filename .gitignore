@@ -16,3 +16,16 @@ sim/.venv/
 .idea/
 *.swp
 *.tmp
+
+# Large multi-day external Huawei traces (download from sir-lab/data-release)
+data/huawei-data/day_0[1-9].csv
+data/huawei-data/day_[1-3][0-9].csv
+
+# Internal slides / recording scripts / installer artifacts
+pipeline/
+phase3/
+testing/phase2.txt
+orchestrator_old.py
+sim/get-pip.py*
+sim/sim_reqs.txt
+rl/rl.txt
