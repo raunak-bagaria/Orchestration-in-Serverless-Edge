@@ -86,6 +86,13 @@ class SharedNodeScorer(nn.Module):
         self.encoder = nn.Sequential(*layers)
         self.score_head = nn.Linear(config.node_hidden_dim, 1)
 
+        # Inductive prior: col 11 is `warm_for_current_fn`.
+        # Initializing this feature with a positive weight biases early exploration
+        # toward existing warm containers, allowing the agent to immediately experience
+        # the high reward of avoiding cold starts in a 1,573-node action space.
+        with torch.no_grad():
+            self.encoder[0].weight[:, 11].data.add_(0.5)
+
     def forward(self, node_features: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """
         node_features: (batch, N, F)

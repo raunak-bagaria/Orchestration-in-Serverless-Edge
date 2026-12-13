@@ -42,14 +42,31 @@ def build_vec_env(config: Config, embeddings: np.ndarray, base_seed: int) -> Vec
     return VecEnv(envs)
 
 
-def build_faassim_vec_env(config: Config, embeddings: np.ndarray, base_seed: int) -> VecEnv:
+def build_faassim_vec_env(
+    config: Config,
+    embeddings: np.ndarray,
+    base_seed: int,
+    max_time_s: float = 3600.0,
+    trace_path: str | None = None,
+    max_warm_per_node: int | None = None,
+    forecast_gate_prewarm: bool | None = None,
+    max_warm_cloud: int | None = None,
+    max_warm_edge: int | None = None,
+    max_warm_iot: int | None = None,
+) -> VecEnv:
     """High-fidelity vec-env backed by real Huawei trace + ether topology."""
     from faassim_adapter import FaasSimAdapter
     simulator = FaasSimAdapter(
         env_config=config.env,
         node_embeddings=embeddings,
-        max_time_s=3600.0,
+        trace_path=trace_path,
+        max_time_s=max_time_s,
         seed=base_seed,
+        max_warm_per_node=max_warm_per_node,
+        forecast_gate_prewarm=forecast_gate_prewarm,
+        max_warm_cloud=max_warm_cloud,
+        max_warm_edge=max_warm_edge,
+        max_warm_iot=max_warm_iot,
     )
     # FaasSimAdapter may adjust config.env.num_nodes to match the real topology;
     # resize embeddings to match if needed.
@@ -67,6 +84,18 @@ def main() -> None:
     parser.add_argument(
         "--use-faassim", action="store_true",
         help="Use real faas-sim adapter (Huawei trace + ether RTT) instead of lightweight simulator"
+    )
+    parser.add_argument(
+        "--trace", type=str, default=None,
+        help="Path to Huawei trace CSV (default: None, trains on old sim/huawei-data/day_00.csv)"
+    )
+    parser.add_argument(
+        "--forecast-gate-prewarm", action="store_true", default=None,
+        help="If set, only commit prewarm action when forecast cold-start risk > threshold (default: True from config)"
+    )
+    parser.add_argument(
+        "--no-forecast-gate-prewarm", action="store_false", dest="forecast_gate_prewarm",
+        help="Disable forecast risk gating for prewarm actions"
     )
     args = parser.parse_args()
 
@@ -92,9 +121,19 @@ def main() -> None:
             config.env.node_embeddings_path,
         )
 
+    gate_prewarm = (
+        args.forecast_gate_prewarm
+        if args.forecast_gate_prewarm is not None
+        else config.env.forecast_gate_prewarm
+    )
+
     if args.use_faassim:
-        train_vec_env = build_faassim_vec_env(config, embeddings, base_seed=config.train.seed)
-        eval_vec_env  = build_faassim_vec_env(config, embeddings, base_seed=config.train.seed + 10_000)
+        train_vec_env = build_faassim_vec_env(
+            config, embeddings, base_seed=config.train.seed, trace_path=args.trace, forecast_gate_prewarm=gate_prewarm
+        )
+        eval_vec_env  = build_faassim_vec_env(
+            config, embeddings, base_seed=config.train.seed + 10_000, trace_path=args.trace, forecast_gate_prewarm=gate_prewarm
+        )
         logger.info("Environments: FaasSimAdapter (Huawei trace + ether topology)")
     else:
         train_vec_env = build_vec_env(config, embeddings, base_seed=config.train.seed)

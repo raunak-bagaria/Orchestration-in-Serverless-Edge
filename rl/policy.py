@@ -89,11 +89,15 @@ class ActorPolicy(nn.Module):
 
     @torch.no_grad()
     def act(
-        self, node_features: torch.Tensor, action_mask: torch.Tensor, deterministic: bool = False
+        self,
+        node_features: torch.Tensor,
+        action_mask: torch.Tensor,
+        deterministic: bool = False,
+        prewarm_threshold: float = 0.5,
     ) -> PolicyOutput:
         """
         Used during rollout collection (no gradients needed) and at
-        inference time. `deterministic=True` (argmax / threshold-0.5)
+        inference time. `deterministic=True` (argmax / prewarm_threshold)
         is used for evaluation/production inference; sampling is used
         during training rollouts for exploration.
         """
@@ -115,7 +119,7 @@ class ActorPolicy(nn.Module):
         prewarm_dist = Bernoulli(logits=prewarm_logit)
 
         if deterministic:
-            prewarm_action = (torch.sigmoid(prewarm_logit) > 0.5).long()
+            prewarm_action = (torch.sigmoid(prewarm_logit) > prewarm_threshold).long()
         else:
             prewarm_action = prewarm_dist.sample().long()
 

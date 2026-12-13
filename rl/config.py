@@ -112,8 +112,10 @@ class EnvConfig:
     base_processing_latency_ms: float = 30.0
     warm_latency_ms: float = 50.0
     cold_start_latency_ms: float = 800.0
-    queue_latency_ms_per_item: float = 10.0
     sla_latency_ms: float = 200.0
+    # Relative slowdown SLA parameters: deadline = max(sla_stretch_factor * exec_time, exec_time + sla_slack_ms)
+    sla_stretch_factor: float = 1.25
+    sla_slack_ms: float = 50.0
 
     # A request placed on a node whose utilization would exceed this
     # after placement is dropped (modeling hard resource exhaustion).
@@ -124,6 +126,22 @@ class EnvConfig:
     # this file is loaded once and cached for the whole run/deployment.
     node_embeddings_path: str = str(ROOT_DIR / "rl" / "node_embeddings.pt")
     node_embeddings_manifest_path: str = str(ROOT_DIR / "rl" / "node_manifest.json")
+
+    # Warm container capacity budget by topology tier:
+    # IoT gateways: resource-constrained (2 vCPUs, 2 GB RAM) -> 0 warm containers max
+    max_warm_iot: int = 0
+    # Edge servers: regional POP servers (4-16 vCPUs, 16-64 GB RAM) -> 2 warm containers max
+    max_warm_edge: int = 2
+    # Cloud nodes: datacenter bare-metal/VMs (64+ vCPUs, 128-256 GB RAM) -> 5 warm containers max
+    max_warm_cloud: int = 5
+    # Optional uniform override (if set, overrides all tiers)
+    max_warm_per_node: int | None = None
+
+    # Forecast threshold above which prewarming is considered justified
+    prewarm_forecast_threshold: float = 0.5
+
+    # If True, prewarming action is only committed if forecast cold_start_risk > prewarm_forecast_threshold
+    forecast_gate_prewarm: bool = True
 
     # Transformer refresh rate in simulated seconds.
     transformer_refresh_interval_s: float = 60.0
@@ -155,32 +173,7 @@ class ModelConfig:
     dropout: float = 0.0
 
     # Filled in from EnvConfig at Config-build time.
-    node_feature_dim: int = 139
     node_feature_dim: int = 140
-
-
-# @dataclass
-# class PPOConfig:
-#     """PPO / GAE optimization hyperparameters."""
-
-#     gamma: float = 0.99
-#     gae_lambda: float = 0.95
-#     clip_epsilon: float = 0.2
-#     value_clip_epsilon: float = 0.2
-#     entropy_coef: float = 0.01
-#     value_coef: float = 0.5
-#     max_grad_norm: float = 0.5
-
-#     learning_rate: float = 3e-4
-#     # Linear decay to this fraction of the initial LR by the end of
-#     # training -- a simple, robust schedule that needs no extra tuning.
-#     lr_final_ratio: float = 0.1
-
-#     num_envs: int = 4  # parallel (synchronous) rollout environments
-#     num_rollout_steps: int = 256  # steps collected per env before an update
-#     num_epochs: int = 4  # passes over each rollout batch
-#     minibatch_size: int = 64
-#     normalize_advantages: bool = True
 
 
 @dataclass
@@ -207,14 +200,14 @@ class RewardConfig:
     overload_threshold: float = 0.9
 
     w_queue_growth: float = 0.3
-    w_excessive_prewarm: float = 0.3
+    w_excessive_prewarm: float = 0.35
     # Threshold on the forecast's own cold_start_probability above which
     # prewarming is considered justified, purely for reward SHAPING (the
     # agent still has to learn this -- this value is only used to compute
     # the penalty signal, never exposed as an action-selection heuristic).
     prewarm_justified_threshold: float = 0.5
 
-    w_idle_warm: float = 0.2
+    w_idle_warm: float = 0.15
     w_failure: float = 2.0
     w_migration: float = 0.5
 
