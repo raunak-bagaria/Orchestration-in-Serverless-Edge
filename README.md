@@ -4,11 +4,8 @@ A multi-component machine learning framework for **cold-start mitigation, reques
 
 Instead of relying on static heuristics, this project combines **workload demand forecasting**, **graph-based topology representation learning**, and **constrained deep reinforcement learning** inside a trace-driven [`faas-sim`](https://github.com/edgerun/faas-sim) / Ether discrete-event simulator.
 
----
-
 ## System Architecture
-
----
+![System Architecture](architecture.png)
 
 ## Repository Layout
 
@@ -30,7 +27,6 @@ Orchestration-in-Serverless-Edge/
 └── data/                           # OpenB cloud node specs & multi-day Huawei traces
 ```
 
----
 
 ## Datasets & External Resources
 
@@ -45,7 +41,6 @@ For full 24-hour benchmarks or end-to-end training from scratch, download the ex
 | **Alibaba OpenB / GPU Trace v2023** (Weng et al., USENIX ATC '23) | Cloud-tier server capacities (`1,523` servers across 38 racks) | [cluster-trace-gpu-v2023](https://github.com/alibaba/clusterdata/tree/master/cluster-trace-gpu-v2023) | Included at `data/openb_node_list_all_node.csv` |
 | **faas-sim** (Raith et al., 2023) | Discrete-event simulation & Ether Cloud–Edge–IoT topology | [github.com/edgerun/faas-sim](https://github.com/edgerun/faas-sim) | Submodule at `sim/faas-sim/` |
 
----
 
 ## Installation & Setup
 
@@ -79,9 +74,8 @@ cd ..
 
 *(For training the Transformer and DuckDB analytics pipeline under [`Huawei-FaaS-ML/`](Huawei-FaaS-ML/README.md), see the dedicated instructions in that directory.)*
 
----
 
-## Usage Guide
+## Usage
 
 *(On Windows, replace `sim/.venv/bin/python` with `sim\.venv\Scripts\python.exe` and `PYTHONPATH` colons `:` with semicolons `;`.)*
 
@@ -150,9 +144,7 @@ Ensure full 24-hour traces (`day_00.csv`, `day_14.csv`, `day_29.csv`) are presen
   cd ..
   ```
 
----
-
-## Acknowledgments & Citations
+## Acknowledgment
 
 This project builds on publicly released production traces and open-source simulation tooling:
 
