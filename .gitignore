@@ -29,3 +29,5 @@ orchestrator_old.py
 sim/get-pip.py*
 sim/sim_reqs.txt
 rl/rl.txt
+kashif_transformer/
+demo_ui/
