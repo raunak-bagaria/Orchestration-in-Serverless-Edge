@@ -16,12 +16,19 @@ from __future__ import annotations
 
 import numpy as np
 import torch
+import json
+from pathlib import Path
 
 from config import EnvConfig
 from environment import Observation
 
 
-def load_node_embeddings(path: str, num_nodes: int, embedding_dim: int) -> np.ndarray:
+def load_node_embeddings(
+    path: str,
+    num_nodes: int,
+    embedding_dim: int,
+    manifest_path: str | None = None,
+) -> np.ndarray:
     """
     Loads the precomputed static node embeddings from `node_embeddings.pt`
     (produced offline by the GAT component -- no GAT inference happens
@@ -40,6 +47,13 @@ def load_node_embeddings(path: str, num_nodes: int, embedding_dim: int) -> np.nd
                 f"node_embeddings.pt has shape {embeddings.shape}, expected "
                 f"({num_nodes}, {embedding_dim})"
             )
+        if manifest_path is not None:
+            manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+            names = manifest.get("node_names")
+            if manifest.get("embedding_dim") != embedding_dim:
+                raise ValueError("Embedding manifest dimension does not match configuration")
+            if not isinstance(names, list) or len(names) != num_nodes or len(set(names)) != num_nodes:
+                raise ValueError("Embedding manifest does not contain a unique name for every node")
         return embeddings
     except FileNotFoundError:
         rng = np.random.default_rng(0)

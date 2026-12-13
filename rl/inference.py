@@ -65,7 +65,7 @@ class SchedulerInference:
         node_metrics: (num_nodes, live_metric_dim) -- current simulator/
             cluster metrics: [cpu_util, mem_util, queue_length,
             active_containers, warm_containers, running_functions,
-            idle_containers].
+            idle_containers, warm_for_current_fn].
         action_mask: (num_nodes,) bool -- True for placement-eligible
             nodes (online, has capacity); the only environment constraint
             per the spec.
